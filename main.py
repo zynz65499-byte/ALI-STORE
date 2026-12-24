@@ -28,7 +28,9 @@ from telegram.ext import (
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 ADMIN_IDS = {8860487743, 9028652069}
-DB = "store.db"
+
+# استخدام قاعدة البيانات نفسها في backend.py
+DB = os.getenv("DB_PATH", "store.db")
 
 STORE_URL = "https://zynz65499-byte.github.io/ALI-STORE/"
 
@@ -261,7 +263,6 @@ async def buy_product(update, context):
         ))
 
         order_id = cursor.lastrowid
-
         payload = f"bot_order_{order_id}"
 
         db.execute("""

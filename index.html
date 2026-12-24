@@ -1,0 +1,394 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALI STORE</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#f3f6fc;color:#18243a;
+ font-family:Arial,sans-serif;
+ padding-bottom:100px
+}
+header{
+ background:linear-gradient(135deg,#0755c9,#168cff);
+ color:white;padding:25px 18px 30px;
+ border-radius:0 0 25px 25px
+}
+.logo{font-size:27px;font-weight:900}
+header p{font-size:13px;color:#dceaff}
+.balance{
+ margin-top:18px;background:#ffffff20;
+ padding:14px;border-radius:14px
+}
+.container{padding:16px}
+.search{
+ width:100%;padding:14px;border:0;
+ border-radius:13px;background:white;
+ font-size:15px;margin-bottom:15px
+}
+.tabs{display:flex;gap:9px;margin-bottom:20px}
+.tab{
+ flex:1;padding:12px;border:0;
+ border-radius:12px;background:white;
+ color:#26364d;font-weight:bold
+}
+.tab.active{background:#126be0;color:white}
+h3{margin:15px 0}
+.grid{
+ display:grid;grid-template-columns:1fr 1fr;
+ gap:12px
+}
+.product{
+ background:white;border-radius:16px;
+ padding:12px;box-shadow:0 3px 12px #142c5010
+}
+.product img{
+ width:100%;height:105px;object-fit:contain;
+ border-radius:10px
+}
+.product h4{margin:10px 0 5px;font-size:14px}
+.price{color:#126be0;font-weight:bold;margin:8px 0}
+.add{
+ width:100%;border:0;border-radius:10px;
+ background:#126be0;color:white;
+ padding:11px;font-weight:bold
+}
+.counter{
+ display:flex;justify-content:space-between;
+ align-items:center;margin-top:9px
+}
+.counter button{
+ border:0;background:#e6efff;color:#126be0;
+ border-radius:9px;width:32px;height:32px;
+ font-size:19px
+}
+.cart{
+ position:fixed;bottom:0;left:0;right:0;
+ padding:14px;background:white;
+ box-shadow:0 -4px 18px #0001
+}
+.cart button{
+ width:100%;padding:15px;border:0;
+ border-radius:13px;background:#126be0;
+ color:white;font-size:16px;font-weight:bold
+}
+.empty{text-align:center;padding:30px;color:#78859a}
+.modal{
+ display:none;position:fixed;inset:0;
+ background:#0008;z-index:5;
+ align-items:flex-end
+}
+.modal.show{display:flex}
+.panel{
+ background:white;width:100%;padding:22px;
+ border-radius:22px 22px 0 0;
+ max-height:85vh;overflow:auto
+}
+.panel input{
+ width:100%;padding:14px;border:1px solid #ddd;
+ border-radius:10px;margin:10px 0
+}
+.item{
+ display:flex;justify-content:space-between;
+ padding:12px 0;border-bottom:1px solid #eee;
+ font-size:14px
+}
+.close{
+ float:left;border:0;background:#eee;
+ padding:9px 13px;border-radius:9px
+}
+.notice{
+ text-align:center;font-size:12px;
+ color:#8491a3;margin-top:15px
+}
+</style>
+</head>
+
+<body>
+
+<header>
+ <div class="logo">💎 ALI STORE</div>
+ <p>متجر جواهر وعضويات فري فاير</p>
+ <div class="balance">
+  🛍️ تسوق بسهولة وأمان
+  <div>الدفع بواسطة نجوم تيليجرام ⭐</div>
+ </div>
+</header>
+
+<div class="container">
+
+ <input class="search" id="search"
+ placeholder="🔎 ابحث عن باقة..."
+ oninput="render()">
+
+ <div class="tabs">
+  <button class="tab active" onclick="setCategory('diamonds',this)">💎 الجواهر</button>
+  <button class="tab" onclick="setCategory('membership',this)">👑 العضويات</button>
+ </div>
+
+ <h3 id="heading">💎 باقات الجواهر</h3>
+
+ <div class="grid" id="products">
+  <div class="empty">جاري تحميل المنتجات...</div>
+ </div>
+
+ <div class="notice">
+  ALI STORE © جميع الحقوق محفوظة
+ </div>
+
+</div>
+
+<div class="cart">
+ <button onclick="openCart()">
+  🛒 سلة المشتريات
+  (<span id="count">0</span>)
+  — ⭐ <span id="total">0</span>
+ </button>
+</div>
+
+<div class="modal" id="modal">
+ <div class="panel">
+  <button class="close" onclick="closeCart()">✕</button>
+  <h3>🛒 سلة مشترياتك</h3>
+  <div id="cartItems"></div>
+  <h3>المجموع: ⭐ <span id="cartTotal">0</span></h3>
+  <input id="playerId" placeholder="أدخل ID حساب فري فاير">
+  <button class="add" onclick="checkout()">
+   ⭐ المتابعة إلى الدفع
+  </button>
+  <p class="notice">
+   سيتم إرسال طلبك للإدارة لتنفيذ الشحن يدوياً بعد الدفع.
+  </p>
+ </div>
+</div>
+
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready();
+tg?.expand();
+
+let category = "diamonds";
+let products = [];
+let cart = {};
+
+function setCategory(value,button){
+ category=value;
+ document.querySelectorAll(".tab").forEach(
+  b=>b.classList.remove("active")
+ );
+ button.classList.add("active");
+
+ document.getElementById("heading").textContent =
+  value==="diamonds"?"💎 باقات الجواهر":"👑 العضويات";
+
+ render();
+}
+
+function render(){
+ const search=document.getElementById("search").value.toLowerCase();
+ const list=products.filter(p=>
+  p.category===category &&
+  p.name.toLowerCase().includes(search) &&
+  p.active!==false
+ );
+
+ const container=document.getElementById("products");
+ container.innerHTML="";
+
+ if(!list.length){
+  container.innerHTML=
+   '<div class="empty">لا توجد باقات متاحة حالياً.</div>';
+  return;
+ }
+
+ list.forEach(p=>{
+  const quantity=cart[p.id]||0;
+  const card=document.createElement("div");
+  card.className="product";
+
+  const img=document.createElement("img");
+  img.src=p.image||"";
+  img.alt=p.name;
+  img.onerror=()=>img.style.display="none";
+
+  const title=document.createElement("h4");
+  title.textContent=p.name;
+
+  const price=document.createElement("div");
+  price.className="price";
+  price.textContent="⭐ "+p.price;
+
+  card.append(img,title,price);
+
+  if(quantity===0){
+   const btn=document.createElement("button");
+   btn.className="add";
+   btn.textContent="ADD +";
+   btn.onclick=()=>change(p.id,1);
+   card.append(btn);
+  }else{
+   const counter=document.createElement("div");
+   counter.className="counter";
+
+   const minus=document.createElement("button");
+   minus.textContent="-";
+   minus.onclick=()=>change(p.id,-1);
+
+   const number=document.createElement("b");
+   number.textContent=quantity;
+
+   const plus=document.createElement("button");
+   plus.textContent="+";
+   plus.onclick=()=>change(p.id,1);
+
+   counter.append(minus,number,plus);
+   card.append(counter);
+  }
+
+  container.append(card);
+ });
+ updateCart();
+}
+
+function change(id,amount){
+ const p=products.find(x=>String(x.id)===String(id));
+ if(!p)return;
+
+ cart[id]=(cart[id]||0)+amount;
+ if(cart[id]<=0)delete cart[id];
+
+ render();
+}
+
+function updateCart(){
+ let count=0,total=0;
+
+ for(const id in cart){
+  const p=products.find(x=>String(x.id)===String(id));
+  if(!p)continue;
+  count+=cart[id];
+  total+=p.price*cart[id];
+ }
+
+ document.getElementById("count").textContent=count;
+ document.getElementById("total").textContent=total;
+ document.getElementById("cartTotal").textContent=total;
+}
+
+function openCart(){
+ const container=document.getElementById("cartItems");
+ container.innerHTML="";
+
+ let hasItems=false;
+
+ for(const id in cart){
+  const p=products.find(x=>String(x.id)===String(id));
+  if(!p)continue;
+  hasItems=true;
+
+  const row=document.createElement("div");
+  row.className="item";
+  row.textContent=
+   `${p.name} × ${cart[id]} — ⭐ ${p.price*cart[id]}`;
+
+  container.append(row);
+ }
+
+ if(!hasItems){
+  container.innerHTML='<div class="empty">السلة فارغة 🛒</div>';
+ }
+
+ document.getElementById("modal").classList.add("show");
+}
+
+function closeCart(){
+ document.getElementById("modal").classList.remove("show");
+}
+
+async function checkout(){
+ if(!Object.keys(cart).length){
+  alert("السلة فارغة!");
+  return;
+ }
+
+ const playerId=document.getElementById("playerId").value.trim();
+
+ if(!/^[0-9]{5,20}$/.test(playerId)){
+  alert("يرجى إدخال ID لاعب صحيح.");
+  return;
+ }
+
+ if(!tg){
+  alert("افتح المتجر من داخل تيليجرام.");
+  return;
+ }
+
+ if(!tg.initData){
+  alert("تعذر التحقق من حساب تيليجرام.");
+  return;
+ }
+
+ const button=document.querySelector(".panel .add");
+ button.disabled=true;
+ button.textContent="جاري تجهيز الفاتورة...";
+
+ try{
+  const response=await fetch("/api/create-invoice",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({
+    initData:tg.initData,
+    playerId,
+    items:Object.entries(cart).map(([id,quantity])=>({
+     productId:id,
+     quantity
+    }))
+   })
+  });
+
+  const result=await response.json();
+
+  if(!response.ok || !result.invoiceLink){
+   throw new Error(result.error||"تعذر تجهيز الفاتورة.");
+  }
+
+  tg.openInvoice(result.invoiceLink,(status)=>{
+   if(status==="paid"){
+    cart={};
+    render();
+    closeCart();
+    tg.showAlert("تم الدفع! طلبك بانتظار تنفيذ الشحن.");
+   }else if(status==="failed"){
+    tg.showAlert("تعذر إتمام الدفع.");
+   }
+  });
+
+ }catch(error){
+  alert(error.message);
+ }finally{
+  button.disabled=false;
+  button.textContent="⭐ المتابعة إلى الدفع";
+ }
+}
+
+async function loadProducts(){
+ try{
+  const response=await fetch("/api/products");
+  if(!response.ok)throw new Error();
+  products=await response.json();
+  render();
+ }catch(error){
+  document.getElementById("products").innerHTML=
+   '<div class="empty">المتجر قيد التجهيز، ستظهر المنتجات بعد ربط الخادم.</div>';
+ }
+}
+
+loadProducts();
+</script>
+
+</body>
+</html>

@@ -2,93 +2,150 @@
 import os
 import sqlite3
 import logging
+import threading
+
+import uvicorn
 
 from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, LabeledPrice
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
+    WebAppInfo,
+    LabeledPrice,
 )
 from telegram.ext import (
-    Application, CommandHandler, CallbackQueryHandler,
-    MessageHandler, PreCheckoutQueryHandler,
-    ConversationHandler, ContextTypes, filters
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    PreCheckoutQueryHandler,
+    ConversationHandler,
+    ContextTypes,
+    filters,
 )
 
-# =========================
-# إعدادات المتجر
-# =========================
-
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-
 ADMIN_IDS = {8860487743, 9028652069}
-
 DB = "store.db"
+
+STORE_URL = "https://zynz65499-byte.github.io/ALI-STORE/"
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
 
 # =========================
 # قاعدة البيانات
 # =========================
 
 def connect():
-    return sqlite3.connect(DB)
+    db = sqlite3.connect(DB, timeout=20)
+    db.row_factory = sqlite3.Row
+    return db
+
 
 def init_db():
     with connect() as db:
         db.execute("""
-        CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            category TEXT,
-            name TEXT,
-            price INTEGER,
-            description TEXT
-        )
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT,
+                name TEXT,
+                price INTEGER,
+                description TEXT
+            )
         """)
 
         db.execute("""
-        CREATE TABLE IF NOT EXISTS orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            product_id INTEGER,
-            status TEXT DEFAULT 'pending',
-            charge_id TEXT
-        )
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                product_id INTEGER,
+                status TEXT DEFAULT 'pending',
+                charge_id TEXT
+            )
         """)
 
-# =========================
-# الأدوات
-# =========================
+        columns = {
+            row["name"]
+            for row in db.execute(
+                "PRAGMA table_info(orders)"
+            ).fetchall()
+        }
+
+        additions = {
+            "player_id": "TEXT",
+            "total_amount": "INTEGER",
+            "invoice_payload": "TEXT",
+        }
+
+        for name, definition in additions.items():
+            if name not in columns:
+                db.execute(
+                    f"ALTER TABLE orders ADD COLUMN {name} {definition}"
+                )
+
+        product_columns = {
+            row["name"]
+            for row in db.execute(
+                "PRAGMA table_info(products)"
+            ).fetchall()
+        }
+
+        if "image" not in product_columns:
+            db.execute(
+                "ALTER TABLE products ADD COLUMN image TEXT"
+            )
+
+        if "active" not in product_columns:
+            db.execute(
+                "ALTER TABLE products ADD COLUMN active INTEGER DEFAULT 1"
+            )
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS order_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER,
+                product_id INTEGER,
+                quantity INTEGER,
+                unit_price INTEGER
+            )
+        """)
+
 
 def is_admin(user_id):
     return user_id in ADMIN_IDS
 
+
+# =========================
+# القوائم
+# =========================
+
 def main_keyboard(user_id):
-    keyboard = [
-        ["💎 جواهر فري فاير", "👑 عضويات فري فاير"],
-        ["📦 طلباتي", "📞 الدعم"]
-    ]
-
-    if is_admin(user_id):
-        keyboard.append(["⚙️ لوحة الأدمن"])
-
     return ReplyKeyboardMarkup(
-        keyboard,
+        [
+            [KeyboardButton(
+                "🛍️ فتح المتجر",
+                web_app=WebAppInfo(url=STORE_URL)
+            )],
+            ["💎 جواهر فري فاير", "👑 عضويات فري فاير"],
+            ["📦 طلباتي", "📞 الدعم"],
+            *([["⚙️ لوحة الأدمن"]] if is_admin(user_id) else []),
+        ],
         resize_keyboard=True
     )
 
-# =========================
-# بدء البوت
-# =========================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-
     await update.message.reply_text(
-        f"أهلاً بك في ALI STORE 💎\n\n"
-        f"متجر شحن جواهر وعضويات فري فاير.\n"
-        f"اختر القسم الذي تريده:",
-        reply_markup=main_keyboard(user.id)
+        "أهلاً بك في ALI STORE 💎\n\n"
+        "متجر جواهر وعضويات فري فاير.\n"
+        "اضغط فتح المتجر للتسوق.",
+        reply_markup=main_keyboard(update.effective_user.id)
     )
+
 
 # =========================
 # عرض المنتجات
@@ -96,10 +153,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def show_products(update, context, category):
     with connect() as db:
-        products = db.execute(
-            "SELECT id, name, price FROM products WHERE category=?",
-            (category,)
-        ).fetchall()
+        products = db.execute("""
+            SELECT id, name, price
+            FROM products
+            WHERE category=?
+              AND COALESCE(active, 1)=1
+            ORDER BY id DESC
+        """, (category,)).fetchall()
 
     if not products:
         await update.message.reply_text(
@@ -109,46 +169,47 @@ async def show_products(update, context, category):
 
     buttons = []
 
-    for pid, name, price in products:
+    for product in products:
         buttons.append([
             InlineKeyboardButton(
-                f"{name} - ⭐ {price}",
-                callback_data=f"product:{pid}"
+                f"{product['name']} - ⭐ {product['price']}",
+                callback_data=f"product:{product['id']}"
             )
         ])
 
     await update.message.reply_text(
-        "اختر الباقة التي تريدها:",
+        "اختر الباقة:",
         reply_markup=InlineKeyboardMarkup(buttons)
     )
+
 
 async def diamonds(update, context):
     await show_products(update, context, "diamonds")
 
+
 async def memberships(update, context):
     await show_products(update, context, "membership")
 
-# =========================
-# تفاصيل المنتج
-# =========================
 
 async def product_details(update, context):
     query = update.callback_query
     await query.answer()
 
-    pid = int(query.data.split(":")[1])
-
-    with connect() as db:
-        product = db.execute(
-            "SELECT name, price, description FROM products WHERE id=?",
-            (pid,)
-        ).fetchone()
-
-    if not product:
-        await query.message.reply_text("المنتج غير موجود.")
+    try:
+        pid = int(query.data.split(":")[1])
+    except (ValueError, IndexError):
         return
 
-    name, price, description = product
+    with connect() as db:
+        product = db.execute("""
+            SELECT name, price, description
+            FROM products
+            WHERE id=? AND COALESCE(active, 1)=1
+        """, (pid,)).fetchone()
+
+    if not product:
+        await query.message.reply_text("المنتج غير متاح.")
+        return
 
     keyboard = [[
         InlineKeyboardButton(
@@ -158,55 +219,68 @@ async def product_details(update, context):
     ]]
 
     await query.message.reply_text(
-        f"🛍 المنتج: {name}\n\n"
-        f"📝 التفاصيل: {description}\n\n"
-        f"💰 السعر: ⭐ {price}",
+        f"🛍️ المنتج: {product['name']}\n"
+        f"📝 التفاصيل: {product['description']}\n"
+        f"💰 السعر: ⭐ {product['price']}",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
 
+
 # =========================
-# إنشاء فاتورة النجوم
+# شراء من البوت
 # =========================
 
 async def buy_product(update, context):
     query = update.callback_query
     await query.answer()
 
-    pid = int(query.data.split(":")[1])
-    user_id = query.from_user.id
+    try:
+        pid = int(query.data.split(":")[1])
+    except (ValueError, IndexError):
+        return
 
     with connect() as db:
-        product = db.execute(
-            "SELECT name, price FROM products WHERE id=?",
-            (pid,)
-        ).fetchone()
+        product = db.execute("""
+            SELECT name, price
+            FROM products
+            WHERE id=? AND COALESCE(active, 1)=1
+        """, (pid,)).fetchone()
 
         if not product:
-            await query.message.reply_text("المنتج غير موجود.")
+            await query.message.reply_text("المنتج غير متاح.")
             return
 
-        name, price = product
-
-        cursor = db.execute(
-            """INSERT INTO orders
-            (user_id, product_id, status)
-            VALUES (?, ?, 'pending')""",
-            (user_id, pid)
-        )
+        cursor = db.execute("""
+            INSERT INTO orders
+            (user_id, product_id, status, total_amount)
+            VALUES (?, ?, 'pending', ?)
+        """, (
+            query.from_user.id,
+            pid,
+            product["price"]
+        ))
 
         order_id = cursor.lastrowid
 
+        payload = f"bot_order_{order_id}"
+
+        db.execute("""
+            UPDATE orders SET invoice_payload=?
+            WHERE id=?
+        """, (payload, order_id))
+
     await context.bot.send_invoice(
-        chat_id=user_id,
-        title=name,
-        description=f"طلب من ALI STORE رقم {order_id}",
-        payload=f"order_{order_id}",
+        chat_id=query.from_user.id,
+        title=product["name"],
+        description=f"طلب ALI STORE رقم {order_id}",
+        payload=payload,
         provider_token="",
         currency="XTR",
         prices=[
-            LabeledPrice(name, price)
+            LabeledPrice(product["name"], product["price"])
         ]
     )
+
 
 # =========================
 # التحقق قبل الدفع
@@ -216,30 +290,38 @@ async def pre_checkout(update, context):
     query = update.pre_checkout_query
 
     try:
-        order_id = int(query.invoice_payload.split("_")[1])
+        payload = query.invoice_payload
 
         with connect() as db:
-            order = db.execute(
-                "SELECT status, user_id FROM orders WHERE id=?",
-                (order_id,)
-            ).fetchone()
+            order = db.execute("""
+                SELECT user_id, status, total_amount
+                FROM orders
+                WHERE invoice_payload=?
+            """, (payload,)).fetchone()
 
         valid = (
             order is not None
-            and order[0] == "pending"
-            and order[1] == query.from_user.id
+            and order["user_id"] == query.from_user.id
+            and order["status"] == "pending"
+            and order["total_amount"] == query.total_amount
+            and query.currency == "XTR"
         )
 
         await query.answer(
             ok=valid,
-            error_message=None if valid else "الطلب غير صالح."
+            error_message=(
+                None if valid else
+                "الطلب غير صالح أو تغير سعره."
+            )
         )
 
     except Exception:
+        logging.exception("Pre-checkout error")
         await query.answer(
             ok=False,
             error_message="تعذر التحقق من الطلب."
         )
+
 
 # =========================
 # الدفع الناجح
@@ -250,50 +332,96 @@ async def successful_payment(update, context):
     user = update.effective_user
 
     try:
-        order_id = int(payment.invoice_payload.split("_")[1])
+        payload = payment.invoice_payload
 
         with connect() as db:
-            order = db.execute(
-                "SELECT user_id FROM orders WHERE id=?",
-                (order_id,)
-            ).fetchone()
+            db.execute("BEGIN IMMEDIATE")
 
-            if not order or order[0] != user.id:
+            order = db.execute("""
+                SELECT *
+                FROM orders
+                WHERE invoice_payload=?
+            """, (payload,)).fetchone()
+
+            if not order:
                 await update.message.reply_text(
-                    "وصل إشعار الدفع، لكن تعذر مطابقة الطلب. تواصل مع الدعم."
+                    "تعذر العثور على الطلب. تواصل مع الدعم."
                 )
                 return
 
-            db.execute(
-                """UPDATE orders
+            if order["user_id"] != user.id:
+                await update.message.reply_text(
+                    "تعذر مطابقة صاحب الطلب."
+                )
+                return
+
+            if (
+                payment.currency != "XTR"
+                or payment.total_amount != order["total_amount"]
+            ):
+                await update.message.reply_text(
+                    "تعذر مطابقة مبلغ الدفع."
+                )
+                return
+
+            duplicate = db.execute("""
+                SELECT id FROM orders
+                WHERE charge_id=?
+            """, (
+                payment.telegram_payment_charge_id,
+            )).fetchone()
+
+            if duplicate:
+                await update.message.reply_text(
+                    "تم تسجيل هذه الدفعة سابقاً."
+                )
+                return
+
+            if order["status"] != "pending":
+                await update.message.reply_text(
+                    "هذا الطلب مسجل مسبقاً."
+                )
+                return
+
+            db.execute("""
+                UPDATE orders
                 SET status='paid', charge_id=?
-                WHERE id=? AND status='pending'""",
-                (payment.telegram_payment_charge_id, order_id)
-            )
+                WHERE id=? AND status='pending'
+            """, (
+                payment.telegram_payment_charge_id,
+                order["id"]
+            ))
+
+            order_id = order["id"]
+            player_id = order["player_id"]
+            total = payment.total_amount
 
         await update.message.reply_text(
-            f"✅ تم استلام دفعتك بنجاح!\n"
+            "✅ تم استلام دفعتك بنجاح!\n\n"
             f"رقم الطلب: #{order_id}\n"
-            f"سيتم تنفيذ الشحن يدوياً بعد مراجعة الطلب."
+            f"Player ID: {player_id or 'غير محدد'}\n"
+            f"المبلغ: ⭐ {total}\n\n"
+            "طلبك بانتظار تنفيذ الشحن يدوياً."
         )
+
+        keyboard = [[
+            InlineKeyboardButton(
+                "✅ تم تنفيذ الشحن",
+                callback_data=f"done:{order_id}"
+            )
+        ]]
 
         for admin_id in ADMIN_IDS:
             try:
-                keyboard = [[
-                    InlineKeyboardButton(
-                        "✅ تم تنفيذ الشحن",
-                        callback_data=f"done:{order_id}"
-                    )
-                ]]
-
                 await context.bot.send_message(
                     chat_id=admin_id,
                     text=(
-                        f"🔔 طلب جديد مدفوع!\n\n"
+                        "🔔 طلب جديد مدفوع!\n\n"
                         f"رقم الطلب: #{order_id}\n"
                         f"العميل: {user.id}\n"
-                        f"المبلغ: ⭐ {payment.total_amount}\n"
-                        f"حالة الطلب: مدفوع - بانتظار الشحن."
+                        f"Player ID: {player_id or 'غير محدد'}\n"
+                        f"المبلغ: ⭐ {total}\n"
+                        "الحالة: مدفوع - بانتظار الشحن."
                     ),
                     reply_markup=InlineKeyboardMarkup(keyboard)
                 )
@@ -303,17 +431,16 @@ async def successful_payment(update, context):
     except Exception:
         logging.exception("Payment processing failed")
         await update.message.reply_text(
-            "تم استلام إشعار الدفع، يرجى التواصل مع الدعم لمراجعة الطلب."
+            "تعذر تحديث الطلب تلقائياً. تواصل مع الدعم لمراجعته."
         )
+
 
 # =========================
 # لوحة الأدمن
 # =========================
 
 async def admin_panel(update, context):
-    user_id = update.effective_user.id
-
-    if not is_admin(user_id):
+    if not is_admin(update.effective_user.id):
         await update.message.reply_text("ليس لديك صلاحية.")
         return
 
@@ -331,31 +458,29 @@ async def admin_panel(update, context):
         )
     )
 
+
 # =========================
-# إضافة المنتجات
+# إضافة منتج
 # =========================
 
 CATEGORY, NAME, PRICE, DESCRIPTION = range(4)
+
 
 async def add_product_start(update, context):
     if not is_admin(update.effective_user.id):
         return ConversationHandler.END
 
-    keyboard = [
-        ["💎 جواهر"],
-        ["👑 عضويات"]
-    ]
-
     await update.message.reply_text(
         "اختر نوع المنتج:",
         reply_markup=ReplyKeyboardMarkup(
-            keyboard,
+            [["💎 جواهر"], ["👑 عضويات"]],
             resize_keyboard=True,
             one_time_keyboard=True
         )
     )
 
     return CATEGORY
+
 
 async def add_category(update, context):
     value = update.message.text
@@ -365,20 +490,25 @@ async def add_category(update, context):
     elif value == "👑 عضويات":
         context.user_data["category"] = "membership"
     else:
-        await update.message.reply_text("اختر نوعاً من الأزرار.")
+        await update.message.reply_text("اختر من الأزرار.")
         return CATEGORY
 
     await update.message.reply_text("اكتب اسم الباقة:")
     return NAME
 
+
 async def add_name(update, context):
-    context.user_data["name"] = update.message.text.strip()
+    name = update.message.text.strip()
 
-    await update.message.reply_text(
-        "اكتب سعر الباقة بالنجوم ⭐ (رقم صحيح):"
-    )
+    if not name or len(name) > 100:
+        await update.message.reply_text("اسم المنتج غير صالح.")
+        return NAME
 
+    context.user_data["name"] = name
+
+    await update.message.reply_text("اكتب السعر بالنجوم ⭐:")
     return PRICE
+
 
 async def add_price(update, context):
     try:
@@ -390,51 +520,45 @@ async def add_price(update, context):
         context.user_data["price"] = price
 
     except ValueError:
-        await update.message.reply_text(
-            "أدخل رقماً صحيحاً أكبر من صفر."
-        )
+        await update.message.reply_text("أدخل رقماً صحيحاً أكبر من صفر.")
         return PRICE
 
-    await update.message.reply_text(
-        "اكتب وصف الباقة:"
-    )
-
+    await update.message.reply_text("اكتب وصف الباقة:")
     return DESCRIPTION
+
 
 async def add_description(update, context):
     data = context.user_data
 
     with connect() as db:
-        db.execute(
-            """INSERT INTO products
+        db.execute("""
+            INSERT INTO products
             (category, name, price, description)
-            VALUES (?, ?, ?, ?)""",
-            (
-                data["category"],
-                data["name"],
-                data["price"],
-                update.message.text.strip()
-            )
-        )
+            VALUES (?, ?, ?, ?)
+        """, (
+            data["category"],
+            data["name"],
+            data["price"],
+            update.message.text.strip()
+        ))
+
+    context.user_data.clear()
 
     await update.message.reply_text(
         "✅ تمت إضافة المنتج بنجاح!"
     )
 
-    context.user_data.clear()
     return ConversationHandler.END
+
 
 async def cancel_add(update, context):
     context.user_data.clear()
-
-    await update.message.reply_text(
-        "تم إلغاء الإضافة."
-    )
-
+    await update.message.reply_text("تم إلغاء الإضافة.")
     return ConversationHandler.END
 
+
 # =========================
-# عرض المنتجات للأدمن
+# منتجات وطلبات الأدمن
 # =========================
 
 async def admin_products(update, context):
@@ -442,9 +566,11 @@ async def admin_products(update, context):
         return
 
     with connect() as db:
-        products = db.execute(
-            "SELECT id, name, price FROM products"
-        ).fetchall()
+        products = db.execute("""
+            SELECT id, name, price, category
+            FROM products
+            ORDER BY id DESC
+        """).fetchall()
 
     if not products:
         await update.message.reply_text("لا توجد منتجات.")
@@ -452,14 +578,14 @@ async def admin_products(update, context):
 
     text = "📋 المنتجات:\n\n"
 
-    for pid, name, price in products:
-        text += f"#{pid} - {name} - ⭐ {price}\n"
+    for p in products:
+        text += (
+            f"#{p['id']} - {p['name']}\n"
+            f"القسم: {p['category']} | ⭐ {p['price']}\n\n"
+        )
 
     await update.message.reply_text(text)
 
-# =========================
-# عرض الطلبات
-# =========================
 
 async def admin_orders(update, context):
     if not is_admin(update.effective_user.id):
@@ -467,7 +593,7 @@ async def admin_orders(update, context):
 
     with connect() as db:
         orders = db.execute("""
-            SELECT id, user_id, status
+            SELECT id, user_id, status, player_id, total_amount
             FROM orders
             ORDER BY id DESC
             LIMIT 30
@@ -479,13 +605,19 @@ async def admin_orders(update, context):
 
     text = "📦 آخر الطلبات:\n\n"
 
-    for oid, uid, status in orders:
-        text += f"#{oid} | العميل: {uid} | الحالة: {status}\n"
+    for o in orders:
+        text += (
+            f"#{o['id']} | العميل: {o['user_id']}\n"
+            f"Player ID: {o['player_id'] or '-'}\n"
+            f"المبلغ: ⭐ {o['total_amount'] or '-'}\n"
+            f"الحالة: {o['status']}\n\n"
+        )
 
     await update.message.reply_text(text)
 
+
 # =========================
-# تأكيد الشحن
+# تأكيد تنفيذ الشحن
 # =========================
 
 async def mark_done(update, context):
@@ -495,23 +627,24 @@ async def mark_done(update, context):
         await query.answer("ليس لديك صلاحية.", show_alert=True)
         return
 
-    order_id = int(query.data.split(":")[1])
+    try:
+        order_id = int(query.data.split(":")[1])
+    except (ValueError, IndexError):
+        await query.answer("رقم طلب غير صالح.")
+        return
 
     with connect() as db:
-        result = db.execute(
-            """UPDATE orders SET status='completed'
-            WHERE id=? AND status='paid'""",
-            (order_id,)
-        )
+        result = db.execute("""
+            UPDATE orders
+            SET status='completed'
+            WHERE id=? AND status='paid'
+        """, (order_id,))
 
-        changed = result.rowcount
+        order = db.execute("""
+            SELECT user_id FROM orders WHERE id=?
+        """, (order_id,)).fetchone()
 
-        order = db.execute(
-            "SELECT user_id FROM orders WHERE id=?",
-            (order_id,)
-        ).fetchone()
-
-    if not changed:
+    if result.rowcount == 0:
         await query.answer(
             "الطلب غير موجود أو تمت معالجته سابقاً.",
             show_alert=True
@@ -526,28 +659,28 @@ async def mark_done(update, context):
 
     if order:
         await context.bot.send_message(
-            chat_id=order[0],
+            chat_id=order["user_id"],
             text=(
-                f"🎉 تم تنفيذ طلبك بنجاح!\n"
+                "🎉 تم تنفيذ طلبك بنجاح!\n"
                 f"رقم الطلب: #{order_id}\n"
-                f"شكراً لطلبك من ALI STORE 💎"
+                "شكراً لطلبك من ALI STORE 💎"
             )
         )
+
 
 # =========================
 # طلباتي
 # =========================
 
 async def my_orders(update, context):
-    user_id = update.effective_user.id
-
     with connect() as db:
-        orders = db.execute(
-            """SELECT id, status FROM orders
+        orders = db.execute("""
+            SELECT id, status
+            FROM orders
             WHERE user_id=?
-            ORDER BY id DESC LIMIT 20""",
-            (user_id,)
-        ).fetchall()
+            ORDER BY id DESC
+            LIMIT 20
+        """, (update.effective_user.id,)).fetchall()
 
     if not orders:
         await update.message.reply_text("ليس لديك طلبات.")
@@ -555,10 +688,11 @@ async def my_orders(update, context):
 
     text = "📦 طلباتك:\n\n"
 
-    for oid, status in orders:
-        text += f"طلب #{oid} - {status}\n"
+    for order in orders:
+        text += f"طلب #{order['id']} - {order['status']}\n"
 
     await update.message.reply_text(text)
+
 
 # =========================
 # الأزرار الرئيسية
@@ -580,9 +714,7 @@ async def buttons(update, context):
         await admin_panel(update, context)
 
     elif value == "➕ إضافة منتج":
-        await update.message.reply_text(
-            "استخدم أمر /addproduct لإضافة منتج."
-        )
+        await add_product_start(update, context)
 
     elif value == "📋 عرض المنتجات":
         await admin_products(update, context)
@@ -598,17 +730,32 @@ async def buttons(update, context):
             "للدعم الفني تواصل مع إدارة ALI STORE."
         )
 
+
 # =========================
-# تشغيل البوت
+# تشغيل الخادم والبوت
 # =========================
+
+def run_api():
+    uvicorn.run(
+        "backend:app",
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "8000")),
+        log_level="info"
+    )
+
 
 def main():
     if not TOKEN:
         raise RuntimeError(
-            "TELEGRAM_BOT_TOKEN غير موجود في GitHub Secrets"
+            "TELEGRAM_BOT_TOKEN غير موجود في Secrets."
         )
 
     init_db()
+
+    threading.Thread(
+        target=run_api,
+        daemon=True
+    ).start()
 
     app = Application.builder().token(TOKEN).build()
 
@@ -618,37 +765,60 @@ def main():
         ],
         states={
             CATEGORY: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, add_category)
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    add_category
+                )
             ],
             NAME: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, add_name)
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    add_name
+                )
             ],
             PRICE: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, add_price)
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    add_price
+                )
             ],
             DESCRIPTION: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, add_description)
-            ]
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    add_description
+                )
+            ],
         },
         fallbacks=[
             CommandHandler("cancel", cancel_add)
-        ]
+        ],
+        allow_reentry=True
     )
 
     app.add_handler(add_conversation)
-
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin_panel))
     app.add_handler(CommandHandler("orders", admin_orders))
 
     app.add_handler(
-        CallbackQueryHandler(product_details, pattern=r"^product:")
+        CallbackQueryHandler(
+            product_details,
+            pattern=r"^product:"
+        )
     )
+
     app.add_handler(
-        CallbackQueryHandler(buy_product, pattern=r"^buy:")
+        CallbackQueryHandler(
+            buy_product,
+            pattern=r"^buy:"
+        )
     )
+
     app.add_handler(
-        CallbackQueryHandler(mark_done, pattern=r"^done:")
+        CallbackQueryHandler(
+            mark_done,
+            pattern=r"^done:"
+        )
     )
 
     app.add_handler(PreCheckoutQueryHandler(pre_checkout))
